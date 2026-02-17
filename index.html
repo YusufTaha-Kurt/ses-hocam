@@ -1,0 +1,333 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Ses Hocam - Kararlı Sürüm</title>
+    <style>
+        body {
+            background-color: #121212;
+            color: #e0e0e0;
+            font-family: 'Segoe UI', sans-serif;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            height: 100vh;
+            margin: 0;
+            overflow: hidden;
+            user-select: none; /* Mobilde çift tıklamayı engelle */
+        }
+
+        .container { text-align: center; width: 100%; max-width: 500px; }
+
+        /* Ana Daire */
+        .visualizer-container {
+            position: relative;
+            width: 260px;
+            height: 260px;
+            margin: 0 auto;
+        }
+
+        .note-circle {
+            width: 100%;
+            height: 100%;
+            border-radius: 50%;
+            border: 10px solid #333;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            background: #1e1e1e;
+            box-shadow: 0 0 30px rgba(0,0,0,0.5);
+            transition: border-color 0.2s;
+        }
+
+        .note-text {
+            font-size: 90px;
+            font-weight: 800;
+            margin: 0;
+            line-height: 1;
+            color: #fff;
+        }
+
+        .octave-text {
+            font-size: 28px;
+            color: #888;
+            font-weight: 300;
+            margin-top: 5px;
+        }
+
+        /* Hz Bilgisi */
+        .freq-badge {
+            margin-top: 25px;
+            background: #2c2c2c;
+            padding: 8px 16px;
+            border-radius: 20px;
+            font-family: 'Courier New', monospace;
+            font-size: 18px;
+            color: #aaa;
+            display: inline-block;
+        }
+
+        /* İbre Alanı */
+        .gauge-wrapper {
+            margin-top: 30px;
+            width: 80%;
+            height: 12px;
+            background: #333;
+            border-radius: 6px;
+            position: relative;
+            margin-left: auto;
+            margin-right: auto;
+            overflow: visible;
+        }
+
+        .center-marker {
+            position: absolute;
+            left: 50%;
+            top: -5px;
+            bottom: -5px;
+            width: 4px;
+            background: #555;
+            z-index: 1;
+            border-radius: 2px;
+        }
+
+        .gauge-dot {
+            width: 20px;
+            height: 20px;
+            background: #fff;
+            border-radius: 50%;
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            box-shadow: 0 0 10px rgba(255,255,255,0.5);
+            transition: left 0.1s cubic-bezier(0.1, 0.7, 1.0, 0.1); /* Yumuşak geçiş */
+            z-index: 2;
+        }
+
+        /* Buton */
+        button {
+            margin-top: 50px;
+            padding: 18px 50px;
+            font-size: 18px;
+            font-weight: bold;
+            background: linear-gradient(135deg, #6200ea, #3700b3);
+            color: white;
+            border: none;
+            border-radius: 50px;
+            cursor: pointer;
+            box-shadow: 0 4px 15px rgba(98, 0, 234, 0.4);
+            letter-spacing: 1px;
+            transition: transform 0.1s;
+        }
+        button:active { transform: scale(0.96); }
+
+        .status-msg { margin-top: 15px; color: #666; font-size: 14px; }
+
+        /* Doğru Nota Efekti */
+        .perfect-match .note-circle { border-color: #00e676; box-shadow: 0 0 40px rgba(0, 230, 118, 0.3); }
+        .perfect-match .gauge-dot { background: #00e676; box-shadow: 0 0 15px #00e676; }
+        .perfect-match .note-text { color: #00e676; }
+        
+        /* Pes/Tiz Efektleri */
+        .flat-match .gauge-dot { background: #ff5252; } /* Pes */
+        .sharp-match .gauge-dot { background: #ff5252; } /* Tiz */
+
+    </style>
+</head>
+<body>
+
+    <div class="container" id="mainContainer">
+        <div class="visualizer-container">
+            <div class="note-circle">
+                <div id="noteDisplay" class="note-text">--</div>
+                <div id="octaveDisplay" class="octave-text">Oktav</div>
+            </div>
+        </div>
+
+        <div class="gauge-wrapper">
+            <div class="center-marker"></div>
+            <div id="gaugeIndicator" class="gauge-dot"></div>
+        </div>
+
+        <div class="freq-badge">
+            <span id="freqDisplay">0.0</span> Hz
+        </div>
+
+        <button id="startBtn" onclick="toggleMic()">BAŞLA</button>
+        <div id="statusMsg" class="status-msg">Mikrofon izni gerekli</div>
+    </div>
+
+    <script>
+        const noteStrings = ["DO", "DO#", "RE", "RE#", "Mİ", "FA", "FA#", "SOL", "SOL#", "LA", "LA#", "Sİ"];
+        let audioContext = null;
+        let analyser = null;
+        let isListening = false;
+        let rafID = null;
+        let buf = new Float32Array(2048);
+        
+        // --- YUMUŞATMA DEĞİŞKENLERİ ---
+        let pitchBuffer = []; 
+        const bufferSize = 100; // Bu sayı ne kadar büyürse o kadar "ağır/kararlı" olur. (5-10 arası ideal)
+        
+        async function toggleMic() {
+            const btn = document.getElementById('startBtn');
+            const status = document.getElementById('statusMsg');
+            const container = document.getElementById('mainContainer');
+
+            if (isListening) {
+                isListening = false;
+                window.cancelAnimationFrame(rafID);
+                btn.innerText = "BAŞLA";
+                btn.style.background = "linear-gradient(135deg, #6200ea, #3700b3)";
+                status.innerText = "Durduruldu.";
+                resetUI();
+                return;
+            }
+
+            try {
+                audioContext = new (window.AudioContext || window.webkitAudioContext)();
+                const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+                const source = audioContext.createMediaStreamSource(stream);
+                analyser = audioContext.createAnalyser();
+                analyser.fftSize = 2048;
+                source.connect(analyser);
+
+                isListening = true;
+                btn.innerText = "DURDUR";
+                btn.style.background = "#d32f2f";
+                status.innerText = "Dinleniyor...";
+                updatePitch();
+            } catch (err) {
+                console.error(err);
+                status.innerText = "Mikrofon hatası! (İzin verilmeli)";
+            }
+        }
+
+        function updatePitch() {
+            analyser.getFloatTimeDomainData(buf);
+            let ac = autoCorrelate(buf, audioContext.sampleRate);
+
+            if (ac !== -1) {
+                // Sesi bulduk ama hemen ekrana basmıyoruz.
+                // Önce buffer'a atıp ortalamasını alacağız (YUMUŞATMA)
+                pitchBuffer.push(ac);
+                if (pitchBuffer.length > bufferSize) {
+                    pitchBuffer.shift(); // En eski veriyi at
+                }
+
+                // Ortalamayı hesapla
+                let smoothedPitch = pitchBuffer.reduce((a, b) => a + b) / pitchBuffer.length;
+                
+                displayNote(smoothedPitch);
+            } else {
+                // Ses kesilirse buffer'ı hemen sıfırlama, 
+                // biraz bekle ki ekranda aniden "--" yazmasın (isteğe bağlı)
+                // Şimdilik buffer'ı temizleyelim ki yeni ses taze başlasın
+                if(pitchBuffer.length > 0) pitchBuffer.shift(); 
+            }
+
+            if (isListening) {
+                rafID = window.requestAnimationFrame(updatePitch);
+            }
+        }
+
+        function autoCorrelate(buf, sampleRate) {
+            let SIZE = buf.length;
+            let rms = 0;
+            for (let i = 0; i < SIZE; i++) rms += buf[i] * buf[i];
+            rms = Math.sqrt(rms / SIZE);
+
+            // Gürültü Eşiği (Noise Gate) - Bunu artırırsan daha yüksek ses gerekir
+            if (rms < 0.02) return -1; 
+
+            let r1 = 0, r2 = SIZE - 1, thres = 0.2;
+            for (let i = 0; i < SIZE / 2; i++) if (Math.abs(buf[i]) < thres) { r1 = i; break; }
+            for (let i = 1; i < SIZE / 2; i++) if (Math.abs(buf[SIZE - i]) < thres) { r2 = SIZE - i; break; }
+
+            buf = buf.slice(r1, r2);
+            SIZE = buf.length;
+
+            let c = new Array(SIZE).fill(0);
+            for (let i = 0; i < SIZE; i++)
+                for (let j = 0; j < SIZE - i; j++)
+                    c[i] = c[i] + buf[j] * buf[j + i];
+
+            let d = 0; while (c[d] > c[d + 1]) d++;
+            let maxval = -1, maxpos = -1;
+            for (let i = d; i < SIZE; i++) {
+                if (c[i] > maxval) { maxval = c[i]; maxpos = i; }
+            }
+            let T0 = maxpos;
+
+            let x1 = c[T0 - 1], x2 = c[T0], x3 = c[T0 + 1];
+            let a = (x1 + x3 - 2 * x2) / 2;
+            let b = (x3 - x1) / 2;
+            if (a) T0 = T0 - b / (2 * a);
+
+            return sampleRate / T0;
+        }
+
+        function displayNote(frequency) {
+            document.getElementById('freqDisplay').innerText = frequency.toFixed(1);
+
+            let noteNum = 12 * (Math.log(frequency / 440) / Math.log(2));
+            let noteRound = Math.round(noteNum) + 69;
+            let noteIndex = noteRound % 12;
+            let noteName = noteStrings[noteIndex];
+            let octave = Math.floor(noteRound / 12) - 1;
+
+            // Görsel Güncelleme
+            const noteDiv = document.getElementById('noteDisplay');
+            const octaveDiv = document.getElementById('octaveDisplay');
+            const container = document.getElementById('mainContainer');
+
+            noteDiv.innerText = noteName;
+            octaveDiv.innerText = "Oktav " + octave;
+
+            // İbre Hesabı
+            let idealFreq = 440 * Math.pow(2, (noteRound - 69) / 12);
+            let cents = 1200 * Math.log(frequency / idealFreq) / Math.log(2);
+            updateGauge(cents);
+        }
+
+        function updateGauge(cents) {
+            const indicator = document.getElementById('gaugeIndicator');
+            const container = document.getElementById('mainContainer');
+            
+            // Hassasiyet Ayarı: İbre çok çılgın hareket etmesin diye biraz kısalttık
+            // Cents normalde -50 ile +50 arasıdır.
+            let percent = 50 + cents; 
+
+            // Sınırla
+            if (percent < 5) percent = 5;
+            if (percent > 95) percent = 95;
+
+            indicator.style.left = percent + "%";
+
+            // Renk ve Stil Sınıfları
+            container.className = "container"; // Önce temizle
+            
+            // Eğer tam ortadaysa (+- 10 cent tolerans)
+            if (percent > 45 && percent < 55) {
+                container.classList.add("perfect-match");
+            } else if (percent < 45) {
+                container.classList.add("flat-match"); // Pes
+            } else {
+                container.classList.add("sharp-match"); // Tiz
+            }
+        }
+
+        function resetUI() {
+            document.getElementById('noteDisplay').innerText = "--";
+            document.getElementById('octaveDisplay').innerText = "Oktav";
+            document.getElementById('freqDisplay').innerText = "0.0";
+            document.getElementById('gaugeIndicator').style.left = "50%";
+            document.getElementById('mainContainer').className = "container";
+        }
+    </script>
+</body>
+</html>
